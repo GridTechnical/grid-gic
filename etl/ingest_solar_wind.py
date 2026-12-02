@@ -17,6 +17,10 @@ from fetch_solar_wind import fetch_solar_wind_merged
 
 SUPABASE_URL = os.getenv("SUPABASE_URL")
 SUPABASE_SERVICE_KEY = os.getenv("SUPABASE_SERVICE_KEY")
+# NOAA RTSW 1-minute JSON only serves ~24 h. Upsert everything it returns (with a
+# generous default window) so a delayed scheduled run backfills earlier gaps.
+INGEST_WINDOW_HOURS = int(os.getenv("INGEST_WINDOW_HOURS", "96"))
+SNAPSHOT_HOURS = 6
 KEEP = [
     "density",
     "speed",
@@ -86,8 +90,8 @@ def write_pages_snapshot(df: pd.DataFrame, repo_root: Path) -> None:
 
 def main():
     now = dt.datetime.now(dt.timezone.utc)
-    start = now - dt.timedelta(hours=6)
-    print(f"Fetching last 6 hours: {start.isoformat()} -> {now.isoformat()}")
+    start = now - dt.timedelta(hours=INGEST_WINDOW_HOURS)
+    print(f"Fetching last {INGEST_WINDOW_HOURS} hours: {start.isoformat()} -> {now.isoformat()}")
 
     df = fetch_solar_wind_merged(start, now, resample="1min")
     existing = [c for c in KEEP if c in df.columns]
@@ -95,7 +99,8 @@ def main():
     print(f"Fetched DF shape: {df_out.shape} columns: {df_out.columns.tolist()}")
 
     repo_root = HERE.parent
-    write_pages_snapshot(df_out, repo_root)
+    snap_start = now - dt.timedelta(hours=SNAPSHOT_HOURS)
+    write_pages_snapshot(df_out[df_out.index >= snap_start], repo_root)
 
     if SUPABASE_URL and SUPABASE_SERVICE_KEY:
         upsert_dataframe("solar_wind_minute", df_out)

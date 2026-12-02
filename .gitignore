@@ -3,3 +3,6 @@
 __pycache__/
 .secrets/
 data/
+# The Pages snapshot lives in docs/data and is committed by the ingest workflow.
+# Without this, `git add docs/data/...` fails (data/ above matches it) and the job goes red.
+!docs/data/
