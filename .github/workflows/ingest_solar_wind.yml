@@ -1,11 +1,20 @@
 name: Ingest solar wind (10 min)
 on:
   schedule:
+    # NOTE: GitHub does not reliably run */10 schedules (public repos get
+    # delayed/skipped runs, observed gaps of 5-19 h). The ingest therefore
+    # upserts everything NOAA RTSW still serves (~24 h) on every run so that
+    # a late run heals earlier gaps. For a hard cadence, trigger this workflow
+    # from an external scheduler via workflow_dispatch.
     - cron: "*/10 * * * *"
   workflow_dispatch: {}
 
 permissions:
   contents: write
+
+concurrency:
+  group: ingest-solar-wind
+  cancel-in-progress: false
 
 jobs:
   ingest:
@@ -26,6 +35,8 @@ jobs:
           python etl/ingest_solar_wind.py
 
       - name: Commit & push JSON (optional for Pages)
+        # Pages snapshot is optional; never fail the ingest job because of it.
+        continue-on-error: true
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"

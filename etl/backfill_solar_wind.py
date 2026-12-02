@@ -35,7 +35,8 @@ def upsert_dataframe(table: str, df: pd.DataFrame, chunk: int = 1000):
     for i in range(0, len(records), chunk):
         chunk_records = records[i:i+chunk]
         try:
-            sb.table(table).upsert(chunk_records, on_conflict="time").execute()
+            # ignore_duplicates: OMNI only fills holes, it never overwrites live SWPC rows.
+            sb.table(table).upsert(chunk_records, on_conflict="time", ignore_duplicates=True).execute()
         except Exception as e:
             print(f"Upsert chunk {i//chunk + 1} failed: {e}")
             print("First record in chunk:", chunk_records[0] if chunk_records else "Empty")
@@ -49,9 +50,15 @@ def main():
     if start_env and end_env:
         start_iso, end_iso = start_env, end_env
     else:
+        # fetch_omni_range() clamps its end to today-120d (OMNI 1-min data is published
+        # with a long lag). The old default (yesterday -> today) was always clamped
+        # before its start and raised, so this job failed every day. Default to the
+        # newest window OMNI can serve: 3 days ending 120 days ago (overlapping runs
+        # are harmless because rows that already exist are skipped).
         utc_today = dt.datetime.now(dt.timezone.utc).date()
-        start_iso = f"{utc_today - dt.timedelta(days=1)}T00:00:00Z"
-        end_iso = f"{utc_today}T00:00:00Z"
+        end_day = utc_today - dt.timedelta(days=120)
+        start_iso = f"{end_day - dt.timedelta(days=3)}T00:00:00Z"
+        end_iso = f"{end_day}T00:00:00Z"
     print(f"Backfill range: {start_iso} -> {end_iso}")
 
     print("About to call fetch_omni_range...")
