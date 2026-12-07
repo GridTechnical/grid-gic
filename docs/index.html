@@ -37,6 +37,33 @@
     .sw-risk--red{ background:#ef4146 }
     .sw-spark{ width:100%; height:36px; margin-top:8px; display:block; opacity:.9 }
   </style>
+
+  <style>
+    /* ---- Forecast strip (isolated; every selector is .fc-*) ---- */
+    .fc-strip{
+      position:absolute; left:12px; bottom:26px; z-index:1000;
+      width:min(660px, calc(100% - 24px)); box-sizing:border-box;
+      font:12px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+      background:#0f131a; color:#e8eef7; border:1px solid #243044; border-radius:12px;
+      padding:8px 10px; box-shadow:0 2px 6px rgba(0,0,0,.25);
+    }
+    .fc-head{ display:flex; align-items:center; gap:8px; font-weight:600; font-size:13px; }
+    .fc-badge{ font-weight:500; font-size:11px; padding:1px 8px; border-radius:999px; border:1px solid #2a3a4f; color:#9fb3c8; }
+    .fc-badge--ok{ color:#19c37d; border-color:#1d6b4b; }
+    .fc-badge--bad{ color:#f5b83d; border-color:#7a5a1c; }
+    .fc-toggle{ margin-left:auto; padding:1px 8px; font-size:11px; border-radius:6px; }
+    .fc-meta{ margin:4px 0 6px; color:#9fb3c8; font-size:11px; }
+    .fc-grid{ display:grid; grid-template-columns:92px repeat(7, 1fr); gap:2px; }
+    .fc-h{ font-size:10px; color:#9fb3c8; text-align:center; padding:1px 0; }
+    .fc-rowh{ font-size:10px; color:#9fb3c8; text-align:right; padding-right:4px; align-self:center; }
+    .fc-cell{ text-align:center; font-size:11px; font-weight:600; padding:3px 0; border-radius:4px; color:#fff; font-variant-numeric:tabular-nums; }
+    .fc-cell--na{ background:#18202b; color:#6b7c90; font-weight:400; }
+    .fc-unavail{ padding:10px 4px; color:#f5b83d; font-weight:600; }
+    .fc-unavail small{ display:block; margin-top:2px; font-weight:400; color:#9fb3c8; }
+    .fc-note{ margin-top:6px; font-size:11px; color:#f5c97a; }
+    .fc-note2{ margin-top:2px; font-size:10px; color:#7f91a6; }
+    @media (max-width: 640px){ .fc-grid{ grid-template-columns:64px repeat(7, 1fr); } .fc-h{ font-size:9px; } }
+  </style>
 </head>
 <body>
   <div id="toolbar">
@@ -117,6 +144,22 @@
       </div>
 
       <svg id="sw-spark-bz" class="sw-spark" viewBox="0 0 160 36" preserveAspectRatio="none" aria-label="Bz sparkline"></svg>
+    </div>
+
+    <!-- Forecast strip (overlay, independent of the map and the solar wind card) -->
+    <div id="fc-strip" class="fc-strip" role="region" aria-label="|dB/dt| forecast">
+      <div class="fc-head">
+        <span>|dB/dt| forecast (next 30–90 min)</span>
+        <span id="fc-badge" class="fc-badge">loading…</span>
+        <button id="fc-toggle" class="fc-toggle" type="button" aria-expanded="true">Hide</button>
+      </div>
+      <div id="fc-body">
+        <div id="fc-meta" class="fc-meta"></div>
+        <div id="fc-grid" class="fc-grid" role="table" aria-label="Probability of exceeding 0.05 µT/s by magnetic latitude band and MLT sector"></div>
+        <div id="fc-unavail" class="fc-unavail" hidden></div>
+      </div>
+      <div class="fc-note">Experimental: trained on ESA Swarm satellite |dB/dt|, not ground or grid GIC measurements.</div>
+      <div class="fc-note2">Probability that along-track |dB/dt| exceeds 0.05 µT/s in the band and MLT sector. Most of the pattern is Swarm's orbital sampling; the response to solar wind is weak. See forecast/MODEL_CARD.md.</div>
     </div>
   </div>
 
@@ -449,6 +492,84 @@
   setInterval(loadSolarWindRecent, state.refreshMs);
 })();
 </script>
+
+
+  <!-- Forecast strip: self-contained. Any failure here is caught and must not touch the page. -->
+  <script>
+  (function () {
+    try {
+      var URL_JSON = "data/forecast_latest.json";
+      var STALE_MIN = 45, REFRESH_MS = 180000;
+      var BANDS = [["s_polar","S polar","< −70°"],["s_auroral","S auroral","−70 to −55°"],["s_midlat","S mid","−55 to −40°"],
+                   ["equatorial","Equat.","−40 to 40°"],["n_midlat","N mid","40 to 55°"],["n_auroral","N auroral","55 to 70°"],["n_polar","N polar","> 70°"]];
+      var SECTORS = [["midnight","Midnight","21–03 MLT"],["dawn","Dawn","03–09 MLT"],["noon","Noon","09–15 MLT"],["dusk","Dusk","15–21 MLT"]];
+      var $ = function (id) { return document.getElementById(id); };
+      var badge = $("fc-badge"), meta = $("fc-meta"), grid = $("fc-grid"), un = $("fc-unavail"), body = $("fc-body"), tog = $("fc-toggle");
+      if (!badge || !meta || !grid || !un) return;
+
+      var fmtPT = new Intl.DateTimeFormat("en-US", { timeZone: "America/Vancouver", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false, timeZoneName: "short" });
+      var fmtUTC = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false, timeZoneName: "short" });
+      var both = function (d) { return fmtPT.format(d) + " / " + fmtUTC.format(d); };
+      var clear = function (el) { while (el.firstChild) el.removeChild(el.firstChild); };
+
+      function showUnavailable(title, detail) {
+        badge.textContent = "unavailable"; badge.className = "fc-badge fc-badge--bad";
+        clear(un); un.hidden = false; grid.hidden = true; meta.hidden = true;
+        un.appendChild(document.createTextNode("Forecast unavailable"));
+        var sm = document.createElement("small"); sm.textContent = title + (detail ? " — " + detail : ""); un.appendChild(sm);
+      }
+      function color(p) {            // 0 → dark slate, 1 → warm orange
+        var h = 215 - 195 * p, l = 22 + 26 * p;
+        return "hsl(" + h.toFixed(0) + ",65%," + l.toFixed(0) + "%)";
+      }
+      function validate(d) {
+        if (!d || typeof d !== "object") return "malformed file";
+        if (d.status !== "ok") return "forecast job reported: " + (d.reason || d.status || "unknown") + (d.detail ? " (" + d.detail + ")" : "");
+        var issue = Date.parse(d.issue_time_utc);
+        if (!isFinite(issue)) return "missing issue time";
+        if (!Array.isArray(d.bands) || !d.bands.length) return "no band data";
+        if (!d.bands.some(function (c) { var p = Number(c && c.p_exceed); return c && c.p_exceed !== null && isFinite(p) && p >= 0 && p <= 1; })) return "no valid probabilities";
+        return null;
+      }
+      function render(d) {
+        var bad = validate(d);
+        if (bad) return showUnavailable(d && d.status === "unavailable" ? "no prediction issued" : "bad data", bad);
+        var issue = new Date(d.issue_time_utc), ageMin = (Date.now() - issue.getTime()) / 60000;
+        if (ageMin > STALE_MIN) return showUnavailable("stale", "last forecast issued " + Math.round(ageMin) + " min ago (" + both(issue) + "); limit " + STALE_MIN + " min");
+        var cells = {};
+        d.bands.forEach(function (c) { cells[c.mlat_band + "|" + c.mlt_sector] = c; });
+        clear(grid); un.hidden = true; grid.hidden = false; meta.hidden = false;
+        grid.appendChild(document.createElement("div"));
+        BANDS.forEach(function (b) { var e = document.createElement("div"); e.className = "fc-h"; e.textContent = b[1]; e.title = b[2] + " dipole mag. lat."; grid.appendChild(e); });
+        SECTORS.forEach(function (s) {
+          var rh = document.createElement("div"); rh.className = "fc-rowh"; rh.textContent = s[1]; rh.title = s[2]; grid.appendChild(rh);
+          BANDS.forEach(function (b) {
+            var c = cells[b[0] + "|" + s[0]], e = document.createElement("div"), p = c ? Number(c.p_exceed) : NaN;
+            if (!c || c.supported === false || !isFinite(p) || p < 0 || p > 1) { e.className = "fc-cell fc-cell--na"; e.textContent = "—"; e.title = "no prediction"; }
+            else { e.className = "fc-cell"; e.style.background = color(p); e.textContent = Math.round(p * 100) + "%"; e.title = b[1] + ", " + s[1] + ": " + (p * 100).toFixed(1) + "% chance of > " + d.threshold + " " + d.unit; }
+            grid.appendChild(e);
+          });
+        });
+        var vs = new Date(d.valid_start_utc), ve = new Date(d.valid_end_utc);
+        meta.textContent = "Issued " + both(issue) + " · valid " + (isFinite(vs) ? fmtPT.format(vs) : "?") + " – " + (isFinite(ve) ? fmtPT.format(ve) : "?") + " (t+30 to t+90 min) · P(|dB/dt| > " + d.threshold + " " + d.unit + ")";
+        badge.textContent = Math.round(ageMin) + " min old"; badge.className = "fc-badge fc-badge--ok";
+      }
+      function load() {
+        fetch(URL_JSON + "?t=" + Date.now(), { cache: "no-store" })
+          .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+          .then(render)
+          .catch(function (e) { showUnavailable("forecast file missing or unreadable", String(e && e.message || e)); });
+      }
+      if (tog && body) tog.addEventListener("click", function () {
+        var hide = !body.hidden; body.hidden = hide; tog.textContent = hide ? "Show" : "Hide"; tog.setAttribute("aria-expanded", String(!hide));
+      });
+      load(); setInterval(load, REFRESH_MS);
+    } catch (e) {
+      try { var b = document.getElementById("fc-badge"); if (b) { b.textContent = "unavailable"; } } catch (_) {}
+      if (window.console && console.warn) console.warn("forecast strip disabled:", e);
+    }
+  })();
+  </script>
 
 </body>
 </html>
