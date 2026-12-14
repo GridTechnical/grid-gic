@@ -7,6 +7,18 @@ import requests
 from viresclient import SwarmRequest
 import time
 
+# Exit 3 = VirES rejected the token (401/403). The workflow must not retry it.
+AUTH_EXIT = 3
+
+
+def _retry_delay(resp, attempt: int) -> float:
+    """Backoff for 429/5xx: honour a numeric Retry-After (capped at 60 s), else 2**attempt."""
+    ra = resp.headers.get("Retry-After") if resp is not None else None
+    try:
+        return min(max(float(ra), 0.0), 60.0) if ra is not None else float(2 ** attempt)
+    except ValueError:
+        return float(2 ** attempt)
+
 # ---- Env ----
 SUPABASE_URL = os.environ["SUPABASE_URL"].rstrip("/")
 SUPABASE_SERVICE_KEY = os.environ["SUPABASE_SERVICE_KEY"]
@@ -74,10 +86,11 @@ class SupabaseREST:
                     time.sleep(2 ** attempt)
                     continue
 
-                if r.status_code >= 500 or r.status_code == 503:
+                # retry 5xx (PostgREST warm-up) and 429 (Supabase rate limit)
+                if r.status_code >= 500 or r.status_code == 429:
                     if attempt == 5:
                         raise RuntimeError(f"Upsert {table} failed {r.status_code}: {r.text}")
-                    time.sleep(2 ** attempt)
+                    time.sleep(_retry_delay(r, attempt))
                     continue
 
                 if r.status_code >= 300:
@@ -200,6 +213,11 @@ def main():
         try:
             df = fetch_swarm_l1b(coll, START, END)
         except Exception as e:
+            # Auth failure: the same token fails for every collection, so stop
+            # here with a distinct exit code the workflow will not retry.
+            if type(e).__name__ == "AuthenticationError":
+                print(f"::error::VIRES_TOKEN rejected by VirES ({coll}): {e}")
+                raise SystemExit(AUTH_EXIT)
             # Do not treat VirES/auth failures as an empty collection.
             # Exit 2 is reserved for a genuine empty window so the workflow
             # can walk back across the product lag. Real errors must fail.

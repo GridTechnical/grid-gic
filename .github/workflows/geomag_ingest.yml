@@ -5,9 +5,17 @@ on:
   schedule:
     - cron: "37 4 * * *"
 
+# One Swarm pipeline run at a time across ingest, rollup and both backfills.
+# Queues instead of cancelling (GitHub keeps one pending run per group).
+concurrency:
+  group: swarm-pipeline
+  cancel-in-progress: false
+
 jobs:
   ingest:
     runs-on: ubuntu-latest
+    # Successful runs on 14 Dec: 6.5-8.3 min wall time for 4 new days (max_new=4). 30 min = ~3.6x headroom.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -20,6 +28,13 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+
+      # One cheap authenticated VirES call. A rejected token fails here in
+      # about 1 s with exit 3 instead of failing every window.
+      - name: Check VIRES_TOKEN against VirES
+        env:
+          VIRES_TOKEN: ${{ secrets.VIRES_TOKEN }}
+        run: python etl/vires_token_check.py
 
       # OPER MAG LR lags ~4 days. Walk newest→oldest, ingest missing days
       # (cap new downloads), and roll each window into swarm_l1m BEFORE
@@ -80,12 +95,16 @@ jobs:
               set +e
               START="$START" END="$END" python etl/ingest_swarm_test.py
               rc=$?
-              if [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; then
+              if [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ] && [ "$rc" -ne 3 ]; then
                 echo "Transient error (rc=$rc). Retrying once…"
                 START="$START" END="$END" python etl/ingest_swarm_test.py
                 rc=$?
               fi
               set -e
+              if [ "$rc" -eq 3 ]; then
+                echo "::error::VIRES_TOKEN rejected by VirES. Not retrying; update the VIRES_TOKEN secret (bare token, no 'Bearer' prefix)."
+                exit 3
+              fi
               if [ "$rc" -eq 2 ]; then
                 echo "No VirES data for $START → $END"
                 continue
@@ -124,3 +143,13 @@ jobs:
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
         run: bash etl/retain_swarm_l1b.sh
 
+
+  # Opens/updates a pipeline-alert issue on failure, closes it on success.
+  notify:
+    needs: ingest
+    if: always()
+    permissions:
+      issues: write
+    uses: ./.github/workflows/notify_failure.yml
+    with:
+      result: ${{ needs.ingest.result }}

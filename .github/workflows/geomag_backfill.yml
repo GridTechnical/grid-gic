@@ -16,9 +16,17 @@ on:
         required: true
         default: "3"
 
+# One Swarm pipeline run at a time across ingest, rollup and both backfills.
+# Queues instead of cancelling (GitHub keeps one pending run per group).
+concurrency:
+  group: swarm-pipeline
+  cancel-in-progress: false
+
 jobs:
   backfill:
     runs-on: ubuntu-latest
+    # No run history (workflow disabled). Same ingest cost per day as Backfill Range.
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
 
@@ -31,6 +39,11 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+
+      - name: Check VIRES_TOKEN against VirES
+        env:
+          VIRES_TOKEN: ${{ secrets.VIRES_TOKEN }}
+        run: python etl/vires_token_check.py
 
       - name: Sweep date range
         env:
@@ -63,8 +76,11 @@ jobs:
             START="$cur" END="$next" python etl/ingest_swarm_test.py
             rc=$?
             set -e
-            if [ $rc -ne 0 ]; then
-              echo "Chunk $cur -> $next returned rc=$rc (likely no data). Continuing…"
+            if [ "$rc" -eq 2 ]; then
+              echo "Chunk $cur -> $next: no VirES data (rc=2). Continuing."
+            elif [ "$rc" -ne 0 ]; then
+              echo "::error::Chunk $cur -> $next failed (rc=$rc). Stopping; later chunks not attempted."
+              exit "$rc"
             fi
 
             cur="$next"
