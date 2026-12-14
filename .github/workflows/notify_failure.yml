@@ -1,0 +1,59 @@
+name: Notify on workflow result (reusable)
+
+# Called as the last job of the Swarm ingest, rollup and solar wind workflows.
+# failure -> open (or comment on) an issue "Workflow failing: <workflow name>"
+#            labelled pipeline-alert
+# success -> close that issue if it is open
+# cancelled / skipped -> no action
+on:
+  workflow_call:
+    inputs:
+      result:
+        description: "needs.<job>.result of the calling job"
+        required: true
+        type: string
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RESULT: ${{ inputs.result }}
+      WF: ${{ github.workflow }}
+      EVENT: ${{ github.event_name }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      ALERT_LABEL: pipeline-alert
+    steps:
+      - name: Open, update or close the workflow's failure issue
+        run: |
+          set -euo pipefail
+          title="Workflow failing: $WF"
+          find_issue() {
+            gh issue list --state open --label "$ALERT_LABEL" --limit 100 --json number,title \
+              | jq -r --arg t "$title" 'map(select(.title == $t))[0].number // empty'
+          }
+          case "$RESULT" in
+            failure)
+              body="$WF failed ($EVENT) at $(date -u +'%Y-%m-%d %H:%M UTC'): $RUN_URL"
+              gh label create "$ALERT_LABEL" --color B60205 --description "Automated data pipeline alert" --force
+              num=$(find_issue)
+              if [ -n "$num" ]; then
+                gh issue comment "$num" --body "$body"
+              else
+                gh issue create --title "$title" --label "$ALERT_LABEL" --body "$body"
+              fi
+              ;;
+            success)
+              num=$(find_issue)
+              if [ -n "$num" ]; then
+                gh issue close "$num" --comment "$WF succeeded again: $RUN_URL"
+              fi
+              ;;
+            *)
+              echo "Result '$RESULT': no action."
+              ;;
+          esac

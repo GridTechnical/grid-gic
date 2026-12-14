@@ -157,3 +157,13 @@ jobs:
 
           echo "Retention step complete."
 
+
+  # Opens/updates a pipeline-alert issue on failure, closes it on success.
+  notify:
+    needs: ingest
+    if: always()
+    permissions:
+      issues: write
+    uses: ./.github/workflows/notify_failure.yml
+    with:
+      result: ${{ needs.ingest.result }}
