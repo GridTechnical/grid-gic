@@ -68,8 +68,11 @@ jobs:
             START="$cur" END="$next" python etl/ingest_swarm_test.py
             rc=$?
             set -e
-            if [ $rc -ne 0 ]; then
-              echo "Chunk $cur -> $next returned rc=$rc (likely no data). Continuing…"
+            if [ "$rc" -eq 2 ]; then
+              echo "Chunk $cur -> $next: no VirES data (rc=2). Continuing."
+            elif [ "$rc" -ne 0 ]; then
+              echo "::error::Chunk $cur -> $next failed (rc=$rc). Stopping; later chunks not attempted."
+              exit "$rc"
             fi
 
             cur="$next"
