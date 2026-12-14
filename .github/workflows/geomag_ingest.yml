@@ -5,9 +5,17 @@ on:
   schedule:
     - cron: "37 4 * * *"
 
+# One Swarm pipeline run at a time across ingest, rollup and both backfills.
+# Queues instead of cancelling (GitHub keeps one pending run per group).
+concurrency:
+  group: swarm-pipeline
+  cancel-in-progress: false
+
 jobs:
   ingest:
     runs-on: ubuntu-latest
+    # Successful runs on 14 Dec: 6.5-8.3 min wall time for 4 new days (max_new=4). 30 min = ~3.6x headroom.
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 

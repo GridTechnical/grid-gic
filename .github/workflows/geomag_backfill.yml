@@ -16,9 +16,17 @@ on:
         required: true
         default: "3"
 
+# One Swarm pipeline run at a time across ingest, rollup and both backfills.
+# Queues instead of cancelling (GitHub keeps one pending run per group).
+concurrency:
+  group: swarm-pipeline
+  cancel-in-progress: false
+
 jobs:
   backfill:
     runs-on: ubuntu-latest
+    # No run history (workflow disabled). Same ingest cost per day as Backfill Range.
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@v4
 
