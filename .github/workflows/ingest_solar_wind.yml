@@ -43,3 +43,13 @@ jobs:
           git add docs/data/solar_wind_last6h.*
           git commit -m "Update solar wind data" || echo "No changes"
           git push origin HEAD:${{ github.ref_name }}
+
+  # Opens/updates a pipeline-alert issue on failure, closes it on success.
+  notify:
+    needs: ingest
+    if: always()
+    permissions:
+      issues: write
+    uses: ./.github/workflows/notify_failure.yml
+    with:
+      result: ${{ needs.ingest.result }}

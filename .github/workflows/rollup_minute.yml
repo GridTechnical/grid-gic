@@ -26,3 +26,13 @@ jobs:
             -X POST "$SUPABASE_URL/rest/v1/rpc/rollup_swarm_1hz_to_1m" \
             -d "{\"start_ts\":\"$START\",\"end_ts\":\"$END\"}"
           echo
+
+  # Opens/updates a pipeline-alert issue on failure, closes it on success.
+  notify:
+    needs: rollup
+    if: always()
+    permissions:
+      issues: write
+    uses: ./.github/workflows/notify_failure.yml
+    with:
+      result: ${{ needs.rollup.result }}

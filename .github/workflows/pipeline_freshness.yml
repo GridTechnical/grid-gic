@@ -1,0 +1,118 @@
+name: Pipeline freshness check
+
+# Fails, and opens/updates a GitHub issue labelled pipeline-alert, when:
+#  - geomag.swarm_l1m newest minute_ts is older than SWARM_MAX_AGE_H
+#    (144 h = 6 days; VirES OPER MAG LR lags ~4 days, ingest runs daily), or
+#  - public.solar_wind_minute newest time is older than SOLAR_WIND_MAX_AGE_H
+#    (30 h; the */10 cron is throttled by GitHub to ~3 runs/day, observed
+#    gaps median 7.8 h, p90 14.5 h, max 25.0 h over the last 100 runs).
+# Closes the issue once both are back within limits.
+on:
+  schedule:
+    - cron: "17 16 * * *" # 16:17 UTC, after ingest (04:37) and rollup (06:10)
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: pipeline-freshness
+  cancel-in-progress: true
+
+jobs:
+  freshness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+      SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+      SWARM_MAX_AGE_H: "144"
+      SOLAR_WIND_MAX_AGE_H: "30"
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      ALERT_TITLE: "Pipeline freshness alert"
+      ALERT_LABEL: pipeline-alert
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Check newest swarm_l1m and solar_wind_minute rows
+        id: check
+        run: |
+          set -euo pipefail
+          H=(-H "apikey: $SUPABASE_SERVICE_KEY" -H "Authorization: Bearer $SUPABASE_SERVICE_KEY")
+          latest() { # profile table column -> newest value or empty
+            curl -sS --fail-with-body "${H[@]}" -H "Accept-Profile: $1" \
+              "$SUPABASE_URL/rest/v1/$2?select=$3&order=$3.desc.nullslast&limit=1" \
+              | jq -r --arg c "$3" '.[0][$c] // empty'
+          }
+          now=$(date -u +%s)
+          age_h() { # timestamp -> whole hours old (999999 if missing)
+            if [ -z "$1" ]; then echo 999999; else echo $(( (now - $(date -u -d "$1" +%s)) / 3600 )); fi
+          }
+          swarm_ts=$(latest geomag swarm_l1m minute_ts)
+          sw_ts=$(latest public solar_wind_minute time)
+          swarm_age=$(age_h "$swarm_ts")
+          sw_age=$(age_h "$sw_ts")
+
+          stale=false
+          : > "$RUNNER_TEMP/problems.md"
+          if [ "$swarm_age" -gt "$SWARM_MAX_AGE_H" ]; then
+            stale=true
+            echo "- geomag.swarm_l1m newest minute_ts \`${swarm_ts:-none}\` is $swarm_age h old (limit $SWARM_MAX_AGE_H h). Check Geomag Ingest (Swarm only) and Rollup runs." >> "$RUNNER_TEMP/problems.md"
+          fi
+          if [ "$sw_age" -gt "$SOLAR_WIND_MAX_AGE_H" ]; then
+            stale=true
+            echo "- public.solar_wind_minute newest time \`${sw_ts:-none}\` is $sw_age h old (limit $SOLAR_WIND_MAX_AGE_H h). Check Ingest solar wind runs." >> "$RUNNER_TEMP/problems.md"
+          fi
+
+          {
+            echo "| Table | Newest row (UTC) | Age (h) | Limit (h) |"
+            echo "|---|---|---|---|"
+            echo "| geomag.swarm_l1m | ${swarm_ts:-none} | $swarm_age | $SWARM_MAX_AGE_H |"
+            echo "| public.solar_wind_minute | ${sw_ts:-none} | $sw_age | $SOLAR_WIND_MAX_AGE_H |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "stale=$stale" >> "$GITHUB_OUTPUT"
+          echo "swarm_l1m age $swarm_age h, solar_wind_minute age $sw_age h, stale=$stale"
+
+      - name: Open or update alert issue
+        if: always() && (steps.check.outcome == 'failure' || steps.check.outputs.stale == 'true')
+        env:
+          CHECK_OUTCOME: ${{ steps.check.outcome }}
+        run: |
+          set -euo pipefail
+          {
+            echo "Freshness check at $(date -u +'%Y-%m-%d %H:%M UTC') found a problem. Run: $RUN_URL"
+            echo
+            if [ "$CHECK_OUTCOME" = "failure" ]; then
+              echo "- The check itself failed (Supabase query error). See the run log."
+            else
+              cat "$RUNNER_TEMP/problems.md"
+            fi
+          } > "$RUNNER_TEMP/body.md"
+          gh label create "$ALERT_LABEL" --color B60205 --description "Automated data pipeline alert" --force
+          num=$(gh issue list --state open --label "$ALERT_LABEL" --limit 100 --json number,title \
+            | jq -r --arg t "$ALERT_TITLE" 'map(select(.title == $t))[0].number // empty')
+          if [ -n "$num" ]; then
+            gh issue comment "$num" --body-file "$RUNNER_TEMP/body.md"
+            echo "Updated issue #$num"
+          else
+            gh issue create --title "$ALERT_TITLE" --label "$ALERT_LABEL" --body-file "$RUNNER_TEMP/body.md"
+          fi
+
+      - name: Close alert issue when healthy
+        if: steps.check.outcome == 'success' && steps.check.outputs.stale == 'false'
+        run: |
+          set -euo pipefail
+          num=$(gh issue list --state open --label "$ALERT_LABEL" --limit 100 --json number,title \
+            | jq -r --arg t "$ALERT_TITLE" 'map(select(.title == $t))[0].number // empty')
+          if [ -n "$num" ]; then
+            gh issue close "$num" --comment "Freshness back within limits: $RUN_URL"
+          else
+            echo "No open alert issue."
+          fi
+
+      - name: Fail when data is stale
+        if: steps.check.outputs.stale == 'true'
+        run: |
+          echo "::error::Pipeline data is stale. See the step summary and the '$ALERT_TITLE' issue."
+          exit 1

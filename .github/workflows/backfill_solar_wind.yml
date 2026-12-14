@@ -29,3 +29,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
           python etl/backfill_solar_wind.py
+
+  # Opens/updates a pipeline-alert issue on failure, closes it on success.
+  notify:
+    needs: backfill
+    if: always()
+    permissions:
+      issues: write
+    uses: ./.github/workflows/notify_failure.yml
+    with:
+      result: ${{ needs.backfill.result }}
