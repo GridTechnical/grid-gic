@@ -32,6 +32,11 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      - name: Check VIRES_TOKEN against VirES
+        env:
+          VIRES_TOKEN: ${{ secrets.VIRES_TOKEN }}
+        run: python etl/vires_token_check.py
+
       - name: Sweep date range
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
