@@ -25,6 +25,9 @@ SUPABASE_SERVICE_KEY = os.environ["SUPABASE_SERVICE_KEY"]
 START = os.environ.get("START", "2014-01-01T00:00:00Z")
 END   = os.environ.get("END",   datetime.now(timezone.utc).strftime("%Y-%m-%dT00:00:00Z"))
 VIRES_TOKEN = os.environ["VIRES_TOKEN"]
+# Satellites to fetch, e.g. "A C". The workflow passes only the satellites
+# whose 1 Hz rows are missing for the window, so a failed one is retried.
+SATS = os.environ.get("SATS", "").split() or ["A", "B", "C"]
 
 
 # ---- Simple Supabase REST helper (schema-aware) ----
@@ -201,7 +204,12 @@ def main():
     total = 0
     errors = 0
 
-    for coll in ["SW_OPER_MAGA_LR_1B", "SW_OPER_MAGB_LR_1B", "SW_OPER_MAGC_LR_1B"]:
+    bad = [x for x in SATS if x not in ("A", "B", "C")]
+    if bad:
+        print(f"Invalid SATS entries {bad}; expected A, B and/or C")
+        raise SystemExit(1)
+
+    for coll in [f"SW_OPER_MAG{x}_LR_1B" for x in SATS]:
         try:
             df = fetch_swarm_l1b(coll, START, END)
         except Exception as e:
@@ -233,7 +241,10 @@ def main():
             print(f"[{coll}] no data for {START} → {END}")
 
     print(f"DONE. total rows inserted: {total} errors: {errors}")
-    if total == 0 and errors:
+    # Any satellite/collection error fails the run, even if others returned
+    # rows. Rows already upserted stay; the workflow's per-sat_id presence
+    # check re-fetches only the satellite that is still missing.
+    if errors:
         raise SystemExit(1)
     if total == 0:
         raise SystemExit(2)
