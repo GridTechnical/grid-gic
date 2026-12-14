@@ -47,15 +47,16 @@ jobs:
             END=$(date -u -d "$((d-1)) days ago 00:00" +'%Y-%m-%dT%H:%M:%SZ')
             echo "Window: $START → $END"
 
-            # Presence check per sat_id: a satellite that failed earlier
-            # (others stored) is fetched again instead of being skipped.
+            # Presence check per sat_id on swarm_l1m (minute rollup), which is
+            # kept long-term. swarm_l1b is pruned after 7 days, so checking it
+            # made days 8-14 look missing and re-downloaded them every run.
             missing=""
             for sat in A B C; do
               has=$(curl -sS \
                 -H "apikey: $SUPABASE_SERVICE_KEY" \
                 -H "Authorization: Bearer $SUPABASE_SERVICE_KEY" \
                 -H "Accept-Profile: geomag" \
-                "$SUPABASE_URL/rest/v1/swarm_l1b?select=ts&sat_id=eq.${sat}&ts=gte.${START}&ts=lt.${END}&limit=1" \
+                "$SUPABASE_URL/rest/v1/swarm_l1m?select=minute_ts&sat_id=eq.${sat}&minute_ts=gte.${START}&minute_ts=lt.${END}&limit=1" \
                 || true)
               case "$has" in
                 \[\{*) ;;
@@ -66,9 +67,9 @@ jobs:
 
             need_fetch=1
             if [ -z "$SATS" ]; then
-              need_fetch=0; echo "1 Hz already stored for A B C; skip VirES"
+              need_fetch=0; echo "Minute rollup already stored for A B C; skip VirES"
             else
-              echo "1 Hz missing for: $SATS"
+              echo "Minute rollup missing for: $SATS"
             fi
 
             if [ "$need_fetch" = "1" ]; then
@@ -114,58 +115,12 @@ jobs:
             exit 1
           fi
 
-      # keep your retention step AFTER this
-      - name: Retain only last 7 days at 1Hz (chunked + verbose)
+      # Prune 1 Hz rows older than 7 days, only for sat-days already rolled up
+      # into swarm_l1m. Bounded per run (60 sat-days / 720 s); see the script.
+      - name: Retain only last 7 days at 1 Hz (rolled-up days only)
+        timeout-minutes: 15
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
-        run: |
-          set -euo pipefail
-
-          CUTOFF=$(date -u -d "7 days ago 00:00" +'%Y-%m-%dT%H:%M:%SZ')
-          echo "Cutoff: $CUTOFF"
-
-          BASE="$SUPABASE_URL/rest/v1/swarm_l1b?ts=lt.$CUTOFF"
-          H_COMMON=(
-            -H "apikey: $SUPABASE_SERVICE_KEY"
-            -H "Authorization: Bearer $SUPABASE_SERVICE_KEY"
-            -H "Content-Profile: geomag"
-            -H "Accept-Profile: geomag"
-          )
-
-          # quick count (via Content-Range header)
-          echo "Counting rows older than cutoff..."
-          COUNT_HDR=$(curl -sS -i "${H_COMMON[@]}" -H "Prefer: count=exact" "$BASE&select=ts&limit=1" | tr -d '\r' | sed -n 's/^Content-Range: .*\/\([0-9]*\).*/\1/pI')
-          COUNT=${COUNT_HDR:-0}
-          echo "Rows to consider: $COUNT"
-
-          # delete in batches; PostgREST allows limit+order on DELETE
-          BATCH=50000
-          i=0
-          while : ; do
-            # stop if nothing left (defensive)
-            LEFT=$(curl -sS -i "${H_COMMON[@]}" -H "Prefer: count=exact" "$BASE&select=ts&limit=1" | tr -d '\r' | sed -n 's/^Content-Range: .*\/\([0-9]*\).*/\1/pI')
-            LEFT=${LEFT:-0}
-            echo "Remaining older-than-cutoff: $LEFT"
-            [ "$LEFT" -eq 0 ] && break
-
-            echo "DELETE batch $((++i)) (up to $BATCH rows)..."
-            # show body on error so we can see real message
-            CODE=$(curl -sS -w "%{http_code}" -o /tmp/del.out \
-              "${H_COMMON[@]}" \
-              -X DELETE "$BASE&order=ts.asc&limit=$BATCH")
-            if [ "$CODE" = "204" ]; then
-              echo "Batch $i OK (204)."
-            elif [ "$CODE" = "404" ]; then
-              echo "Endpoint/filter returned 404 (nothing to delete or schema not exposed)."
-              cat /tmp/del.out || true
-              break
-            else
-              echo "DELETE returned HTTP $CODE. Response:"
-              cat /tmp/del.out || true
-              exit 1
-            fi
-          done
-
-          echo "Retention step complete."
+        run: bash etl/retain_swarm_l1b.sh
 
