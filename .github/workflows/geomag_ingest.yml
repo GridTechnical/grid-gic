@@ -21,6 +21,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
+      # One cheap authenticated VirES call. A rejected token fails here in
+      # about 1 s with exit 3 instead of failing every window.
+      - name: Check VIRES_TOKEN against VirES
+        env:
+          VIRES_TOKEN: ${{ secrets.VIRES_TOKEN }}
+        run: python etl/vires_token_check.py
+
       # OPER MAG LR lags ~4 days. Walk newest→oldest, ingest missing days
       # (cap new downloads), and roll each window into swarm_l1m BEFORE
       # the 7-day 1 Hz retention step. Stopping at the first success left
@@ -67,12 +74,16 @@ jobs:
               set +e
               START="$START" END="$END" python etl/ingest_swarm_test.py
               rc=$?
-              if [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ]; then
+              if [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ] && [ "$rc" -ne 3 ]; then
                 echo "Transient error (rc=$rc). Retrying once…"
                 START="$START" END="$END" python etl/ingest_swarm_test.py
                 rc=$?
               fi
               set -e
+              if [ "$rc" -eq 3 ]; then
+                echo "::error::VIRES_TOKEN rejected by VirES. Not retrying; update the VIRES_TOKEN secret (bare token, no 'Bearer' prefix)."
+                exit 3
+              fi
               if [ "$rc" -eq 2 ]; then
                 echo "No VirES data for $START → $END"
                 continue
