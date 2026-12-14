@@ -47,17 +47,29 @@ jobs:
             END=$(date -u -d "$((d-1)) days ago 00:00" +'%Y-%m-%dT%H:%M:%SZ')
             echo "Window: $START → $END"
 
-            has=$(curl -sS \
-              -H "apikey: $SUPABASE_SERVICE_KEY" \
-              -H "Authorization: Bearer $SUPABASE_SERVICE_KEY" \
-              -H "Accept-Profile: geomag" \
-              "$SUPABASE_URL/rest/v1/swarm_l1b?select=ts&ts=gte.${START}&ts=lt.${END}&limit=1" \
-              || true)
+            # Presence check per sat_id: a satellite that failed earlier
+            # (others stored) is fetched again instead of being skipped.
+            missing=""
+            for sat in A B C; do
+              has=$(curl -sS \
+                -H "apikey: $SUPABASE_SERVICE_KEY" \
+                -H "Authorization: Bearer $SUPABASE_SERVICE_KEY" \
+                -H "Accept-Profile: geomag" \
+                "$SUPABASE_URL/rest/v1/swarm_l1b?select=ts&sat_id=eq.${sat}&ts=gte.${START}&ts=lt.${END}&limit=1" \
+                || true)
+              case "$has" in
+                \[\{*) ;;
+                *) missing="$missing $sat" ;;
+              esac
+            done
+            export SATS="${missing# }"
 
             need_fetch=1
-            case "$has" in
-              \[\{*) need_fetch=0; echo "1 Hz already stored; skip VirES" ;;
-            esac
+            if [ -z "$SATS" ]; then
+              need_fetch=0; echo "1 Hz already stored for A B C; skip VirES"
+            else
+              echo "1 Hz missing for: $SATS"
+            fi
 
             if [ "$need_fetch" = "1" ]; then
               if [ "$new_days" -ge "$max_new" ]; then
