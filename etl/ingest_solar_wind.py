@@ -62,6 +62,10 @@ def upsert_dataframe(table: str, df: pd.DataFrame, chunk: int = 500):
         raise RuntimeError("Missing SUPABASE_URL / SUPABASE_SERVICE_KEY")
 
     sb = create_client(SUPABASE_URL, SUPABASE_SERVICE_KEY)
+    if table == "solar_wind_minute":
+        # Restricted to service_role; creates only the current and next UTC month.
+        sb.rpc("ensure_solar_wind_ingest_partitions", {}).execute()
+        print("Ensured current and next month partitions")
     payload = _with_time_column(df)
     payload = payload.replace([np.inf, -np.inf], np.nan)
     payload = payload.astype(object).where(pd.notna(payload), None)
